@@ -25,7 +25,10 @@ get_user_roles <- function(role) {
     out <- out[names(out) != "name"]
   } else {
     if (any(!(role %in% row.names(r)))) {
-      stop(sprintf("User role not found.", role))
+      stop(sprintf(
+        "User role '%s' not found.",
+        role[!(role %in% row.names(r))]
+      ))
     }
     out <- r["viewer", ]
     out <- out[names(out) != "name"]

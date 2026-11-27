@@ -1,0 +1,307 @@
+---
+title: SDM Evaluation Tool Report
+output: pdf_document
+params:
+  user_id: "dhope"
+  model_id: "A3"
+  species_id: "veery"
+  deployment_id: "A3ModelReview"
+  base_path: "../misc/test"
+---
+
+```{r include=FALSE}
+
+
+
+
+#' Usage:
+#' rmarkdown::render(
+#'     input = "working/report-single-evaluation.Rmd", 
+#'     params = list(
+#'     user_id = "testuser",
+#'     model_id = "bam_v5_can71",
+#'     species_id = "BBWA",
+#'     deployment_id = "deployment1",
+#'     base_path = "../misc/test"
+#' ))
+
+library(sf)
+library(terra)
+
+library(sdmEvalToolCore)
+library(sdmEvalToolUI)
+sdmevaltool_options(base = params$base_path,
+  conf = "config.yml")
+con <- db_connect(make_target_path("sdm_evaluation_db.sqlite"))
+
+
+# values
+user_id <- params$user_id
+model_id <- params$model_id
+species_id <- params$species_id
+deployment_id <- params$deployment_id
+
+# pull data
+con <- db_connect()
+t_dp <- db_read_table(con, "deployments") |>
+    dplyr::filter(deployment_id == .env$deployment_id)
+t_mo <- db_read_table(con, "models") |>
+    dplyr::filter(model_id == .env$model_id)
+t_sp_full <- db_read_table(con, "species") 
+t_sp <- t_sp_full |>
+    dplyr::filter(species_id == .env$species_id)
+t_u <- db_read_user_info(con, user_id = user_id, deployment_id = deployment_id)
+# d <- db_read_evaluations(
+#     con,
+#     deployment_id = deployment_id,
+#     user_id = user_id
+# )
+# q <- prep_evaluations(user_id = user_id)
+e_full <- prep_evaluations(user_id = user_id) |>
+    filter(evaluation_create_user==.env$user_id)
+
+suppressWarnings({su <- deployment_subunits_prep(deployment_id)})
+
+
+db_disconnect(con)
+```
+
+```{r eval=!is.na(species_id), include=F}
+e <- e_full |> filter(
+    str_detect(material_id,paste0(t_sp$species_id, collapse = "|"))) |>     
+    tidyr::unnest("answers")
+
+```
+
+```{r eval=is.na(species_id), include=F}
+e_pred <- e_full |> filter(
+    str_detect(material_id,paste0(t_sp_full$species_id, collapse = "|"), negate = T)) |>     
+    tidyr::unnest("answers")
+
+```
+
+
+```{r include=F}
+# get get the components and paths
+cp <- sdmEvalToolCore::components |>
+    dplyr::filter(type == "material", component != "app")
+
+# functions
+read_fun <- function(component) {
+    f <- make_target_path(
+        sdmEvalToolCore::components$path[
+            sdmEvalToolCore::components == component
+        ],
+        list(model_id = model_id, species_id = species_id)
+    )
+    sdmEvalToolCore::read_file(f)
+}
+
+prep_evaluations_further <- function(x, subunit = NULL) {
+    if (nrow(x) != 1L) {
+        stop("x must have")
+    }
+    i <- 1L
+    v <- x$response[i][[1]]
+    if (length(v) == 1L) {
+        m <- NULL
+    } else {
+        if (nrow(v) == 1L) {
+            m <- NULL
+        } else {
+            if (is.null(subunit)) {
+                stop("Spatial evaluations require subunit to be provided.")
+            }
+            m <- subunit
+            m$values <- NA_character_
+            for (j in nrow(v):1) {
+                m$values[m$subunit_id %in% v$subunits[j][[1L]]] <- v$values[j]
+            }
+        }
+    }
+    list(question = x$label[i], response = v, map = m)
+}
+
+print_evals <- function(ee) {
+    
+    for (i in 1:nrow(ee)) {
+        cat("\n#### Question ", i, "\n\n")
+        cat("**Question**: ", ee$label[i], "\n\n")
+        v <- ee$response[i][[1]]
+        if (length(v) == 1L) {
+            cat("**Answer**: ", unlist(v), "\n\n")
+            m <- NULL
+        } else {
+            if ((nrow(v) == 1L|| length(v$subunits)==0) && class(v$subunits)!="list") {
+                cat("**Answer**: ", v$subunit, "\n\n")
+                m <- NULL
+            } else {
+                cat("**Answer**:\n\n")
+                print(suppressWarnings({knitr::kable((v))}) )
+                m <- su
+                m$values <- NA_character_
+                
+                for (j in nrow(v):1) {
+                    m$values[m$subunit_id %in% v$subunits[j][[1L]]] <- v$values[j]
+                }
+            }
+        }
+        if (!is.null(m)) {
+            plot(m[,"values"], lwd=0.5)
+        }
+        cat("\n")
+    }
+
+}
+
+# get evaluation time
+Tmin <- min(d$evaluation_create_time)
+Tmax <- max(d$evaluation_modify_time, na.rm = TRUE)
+Tdiff <- difftime(Tmax, Tmin, units = "mins")
+```
+
+# Settings
+
+- Evaluator: `r t_u$usernale` (<`r t_u$user_email`>, `r t_u$user_affiliation`) [ID: `r t_u$user_id`]
+- Evaluation: start time `r Tmin`, end time `r Tmin` (duration: `r round(Tdiff, 1)` minutes)
+- Model: `r t_mo$model_name`, `r t_mo$model_description` [ID: `r t_mo$model_id`]
+- Species: `r t_sp$english_name` (_`r t_sp$scientific_name`_) [ID: `r t_sp$species_id`]
+- Deployment: `r t_dp$deployment_description` [ID `r t_dp$deployment_id`]
+
+```{asis echo=T,results="asis", eval=!is.na(species_id)}
+# Intro and narratives
+```
+
+```{r echo=FALSE,results="asis", eval=!is.na(species_id)}
+et <- e[endsWith(e$material_id, "deployment_settings"),]
+if(nrow(et)>0){
+ee <-  et|> print_evals()
+}
+```
+
+
+```{asis echo=T,results="asis", eval=!is.na(species_id)}
+# Predictions
+```
+
+
+
+```{r echo=FALSE, fig.width = 12, fig.height = 8, eval=!is.na(species_id)}
+
+r <- read_fun("spatial_prediction") |> 
+    crop(su[attr(su, "sf_column")])
+v_ <- c(-1, 1) * (global(r,'range', na.rm=T) |> unlist() |> max() ) 
+ggplot() + tidyterra::geom_spatraster(data = r, maxcell = 1e5) +
+    geom_sf(data = su, fill =NA) + 
+    facet_wrap(~lyr) +
+    ggthemes::theme_map() +
+    theme(legend.position='right') +
+    scale_fill_gradient2(
+        midpoint = 0
+    )
+```
+
+```{r echo=FALSE, eval=F}
+plot(r[[2]], main="Variation")
+plot(su[[attr(su, "sf_column")]], add=TRUE, lwd=0.5, border="grey")
+```
+
+```{r echo=FALSE,results="asis", eval=!is.na(species_id)}
+# ee <- e[endsWith(e$material_id, "spatial_prediction"),] |> print_evals()
+et <- e[endsWith(e$material_id, "spatial_prediction"),]
+if(nrow(et)>0){
+ee <-  et|> print_evals()
+}
+```
+
+
+```{asis echo=T,results="asis", eval=!is.na(species_id)}
+# Observations
+
+
+```
+
+
+```{r echo=FALSE, eval=!is.na(species_id)}
+# xy <- read_fun("observations")
+obs <- obs_prep(
+    model_id,
+    species_id,
+    output_type = "points")
+rast <- obs_prep_raster(obs, r)
+
+plot(r[[1]], alpha=0.5, main="Observations")
+plot(rast[["absence"]], col = "blue", add=TRUE, legend = FALSE)
+plot(rast[["presence"]], col = "red", add=TRUE, legend = FALSE)
+plot(su[[attr(su, "sf_column")]], add=TRUE, lwd=0.5, border="grey")
+```
+
+```{r echo=FALSE,results="asis", eval=!is.na(species_id)}
+et <- e[endsWith(e$material_id, "observations"),]
+if(nrow(et)>0){
+ee <-  et|> print_evals()
+}
+```
+
+
+
+
+
+
+```{r echo=FALSE,results="asis", eval=!is.na(species_id)}
+
+et <- e[endsWith(e$material_id, "static"),]
+if(nrow(et)>0){
+     cat("# Static figures \n\n")
+ee <-  et|> print_evals()
+}
+```
+
+
+
+
+```{r echo=FALSE,results="asis", eval=!is.na(species_id)}
+
+et <- e[endsWith(e$material_id, "app"),]
+if(nrow(et)>0){
+    cat("# Early Exit notes \n\n")
+ee <-  et|> print_evals()
+}
+```
+
+
+
+
+
+```{r echo=FALSE,results="asis", eval=is.na(species_id)}
+cat("# Predictor Raster \n\n
+## (same for all species reviewed by this reviewer)\n\n")
+
+if(nrow(e_pred)>0){
+et <- e_pred[endsWith(e_pred$material_id, "predictor_raster"),]
+if(nrow(et)>0){
+ee <-  et|> print_evals()
+}
+}
+```
+
+
+
+```{r echo=FALSE,results="asis", eval=is.na(species_id)}
+cat("# Predictor Metadata\n\n
+## (same for all species reviewed by this reviewer)\n\n")
+if(nrow(e_pred)>0){
+et <- e_pred[endsWith(e_pred$material_id, "predictor_metadata"),]
+if(nrow(et)>0){
+ee <-  et|> print_evals()
+}
+}
+```
+
+
+
+
+
+
+
+
